@@ -54,6 +54,10 @@ const catOutList   = document.getElementById('cat-out');
 const catInList    = document.getElementById('cat-in');
 const outBlock     = document.getElementById('out-block');
 const inBlock      = document.getElementById('in-block');
+const allTitle = document.getElementById('all-title');
+const allIn    = document.getElementById('all-in');
+const allOut   = document.getElementById('all-out');
+const allBal   = document.getElementById('all-bal');
 
 // ===== 2. Storage (CHANGED: one pair of functions for any list) =====
 // Returns the saved array, or null if nothing is saved under that key.
@@ -187,24 +191,44 @@ function txOfMonth() {                             // entries whose date starts 
   return transactions.filter(t => t.date.startsWith(selectedMonth));
 }
 
+// Sums income and expenses (in cents) of any list of entries
+function sumTotals(list) {
+  let inCents = 0, outCents = 0;
+  for (const t of list) {
+    if (t.type === 'in') inCents += t.cents;
+    else                 outCents += t.cents;
+  }
+  return { inCents, outCents, balance: inCents - outCents };
+}
+
 function renderSummary() {
   monthLabelEl.textContent = monthLabel(selectedMonth);
   const monthTx = txOfMonth();
 
-  let inCents = 0, outCents = 0;                   // integer sums: always exact
-  for (const t of monthTx) {
-    if (t.type === 'in') inCents += t.cents;
-    else                 outCents += t.cents;
+  // --- Selected month ---
+  const m = sumTotals(monthTx);
+  totalIn.textContent  = euro.format(m.inCents / 100);
+  totalOut.textContent = euro.format(m.outCents / 100);
+  totalBal.textContent = euro.format(m.balance / 100);
+  totalBal.className   = 'v ' + (m.balance < 0 ? 'out' : 'in');
+
+  // --- All time (every entry, any month) ---
+  const a = sumTotals(transactions);
+  allIn.textContent  = euro.format(a.inCents / 100);
+  allOut.textContent = euro.format(a.outCents / 100);
+  allBal.textContent = euro.format(a.balance / 100);
+  allBal.className   = 'v ' + (a.balance < 0 ? 'out' : 'in');
+
+  // Title shows since when: the earliest date among all entries
+  if (transactions.length > 0) {
+    const first = transactions.reduce((min, t) => (t.date < min ? t.date : min), transactions[0].date);
+    allTitle.textContent = 'All time (since ' + formatDate(first) + ')';
+  } else {
+    allTitle.textContent = 'All time';
   }
-  const balance = inCents - outCents;
 
-  totalIn.textContent  = euro.format(inCents / 100);
-  totalOut.textContent = euro.format(outCents / 100);
-  totalBal.textContent = euro.format(balance / 100);
-  totalBal.className   = 'v ' + (balance < 0 ? 'out' : 'in');   // red if negative
-
-  fillBreakdown(catOutList, outBlock, 'out', monthTx, outCents);
-  fillBreakdown(catInList,  inBlock,  'in',  monthTx, inCents);
+  fillBreakdown(catOutList, outBlock, 'out', monthTx, m.outCents);
+  fillBreakdown(catInList,  inBlock,  'in',  monthTx, m.inCents);
 }
 
 function fillBreakdown(ul, block, type, monthTx, total) {
