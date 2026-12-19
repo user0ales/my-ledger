@@ -1,6 +1,7 @@
 // ===== 1. Settings and HTML elements =====
 const TX_KEY  = 'myledger.transactions';
 const CAT_KEY = 'myledger.categories';            // NEW: categories have their own key
+const KNOWN_KEY = 'myledger.knownDefaults';   // NEW: default categories the app has already offered
 
 // NEW: starting categories, used only the very first time the app runs.
 // "id" never changes (entries point to it); "name" is what you see.
@@ -22,6 +23,7 @@ const DEFAULT_CATEGORIES = [
   { id: 'health',          name: 'Health',          type: 'out' },
   { id: 'sport',           name: 'Sport',           type: 'out' },
   { id: 'subscriptions',   name: 'Subscriptions',   type: 'out' },
+  { id: 'duty-stamp',      name: 'Duty-Stamp',      type: 'out' }, 
   { id: 'other',           name: 'Other',           type: 'out' },
   { id: 'salary',          name: 'Salary',          type: 'in'  },
   { id: 'investing',       name: 'Investing',       type: 'in'  },
@@ -58,6 +60,10 @@ const allTitle = document.getElementById('all-title');
 const allIn    = document.getElementById('all-in');
 const allOut   = document.getElementById('all-out');
 const allBal   = document.getElementById('all-bal');
+const manageType  = document.getElementById('manage-type');
+const manageList  = document.getElementById('manage-list');
+const addCatForm  = document.getElementById('add-cat-form');
+const newCatName  = document.getElementById('new-cat-name');
 
 // ===== 2. Storage (CHANGED: one pair of functions for any list) =====
 // Returns the saved array, or null if nothing is saved under that key.
@@ -93,6 +99,30 @@ if (categories === null) {                        // first run: store the defaul
   categories = structuredClone(DEFAULT_CATEGORIES);
   saveArray(CAT_KEY, categories);
 }
+
+// Migration: offer each default category ONCE.
+// "known" remembers which default ids the app has already added, so a default
+// you delete stays deleted, and a new default added in the code still appears.
+let known = loadArray(KNOWN_KEY);
+let knownChanged = false;
+if (known === null) {                        // first run with this feature
+  known = categories.map(c => c.id);         // everything currently saved counts as known
+  knownChanged = true;
+}
+let categoriesChanged = false;
+for (const def of DEFAULT_CATEGORIES) {
+  if (known.includes(def.id)) continue;      // already offered once: never re-add
+  known.push(def.id);
+  knownChanged = true;
+  if (!categories.some(c => c.id === def.id)) {
+    const otherIndex = categories.findIndex(c => c.id === 'other');
+    if (def.type === 'out' && otherIndex >= 0) categories.splice(otherIndex, 0, { ...def });
+    else categories.push({ ...def });
+    categoriesChanged = true;
+  }
+}
+if (categoriesChanged) saveArray(CAT_KEY, categories);
+if (knownChanged)      saveArray(KNOWN_KEY, known);
 
 let editingId = null;
 let selectedMonth = todayString().slice(0, 7);   // "2026-12" (first 7 characters of the date)
@@ -362,10 +392,143 @@ deleteBtn.addEventListener('click', function () {
   stopEdit();
 });
 
+// ===== 7b. NEW: manage categories =====
+
+// Redraw everything that shows category names, after any category change
+function refreshCategories() {
+  const current = categoryInput.value;       // keep the form's current choice if it still exists
+  renderManage();
+  fillCategorySelect(current || null);
+  renderList();                              // also redraws the summary
+}
+
+// Save categories; if saving fails, restore the previous state
+function changeCategories(change) {
+  const backup = structuredClone(categories);
+  change();
+  if (!saveArray(CAT_KEY, categories)) { categories = backup; return; }
+  refreshCategories();
+}
+
+// "Car Wash" -> "car-wash" (and "car-wash-2" if that id already exists)
+function makeCategoryId(name) {
+  const base = name.toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')   // remove accents: "è" -> "e"
+    .replace(/[^a-z0-9]+/g, '-')                        // spaces and symbols -> "-"
+    .replace(/^-|-$/g, '') || 'category';
+  let id = base, n = 2;
+  while (categories.some(c => c.id === id)) id = base + '-' + n++;
+  return id;
+}
+
+// Is there already a category of this type with this name (ignoring capitals)?
+function nameTaken(name, type, exceptId) {
+  return categories.some(c => c.type === type && c.id !== exceptId &&
+                              c.name.toLowerCase() === name.toLowerCase());
+}
+
+function smallButton(text, label, onClick, disabled) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'manage-btn';
+  b.textContent = text;
+  b.setAttribute('aria-label', label);       // read aloud by VoiceOver
+  b.disabled = disabled;
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function renderManage() {
+  manageList.replaceChildren();
+  const ofType = categories.filter(c => c.type === manageType.value);
+
+  ofType.forEach((c, i) => {
+    const used = transactions.filter(t => t.cat === c.id).length;
+
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'manage-name';
+    name.textContent = c.name;
+    const count = document.createElement('span');
+    count.className = 'date';
+    count.textContent = used + (used === 1 ? ' entry' : ' entries');
+    name.append(count);
+
+    li.append(
+      name,
+      smallButton('↑', 'Move up',   () => moveCategory(c.id, ofType[i - 1]), i === 0),
+      smallButton('↓', 'Move down', () => moveCategory(c.id, ofType[i + 1]), i === ofType.length - 1),
+      smallButton('✎', 'Rename',    () => renameCategory(c.id), false),
+      smallButton('✕', 'Delete',    () => deleteCategory(c.id), false)
+    );
+    manageList.append(li);
+  });
+}
+
+// Swap a category with its neighbour of the same type
+function moveCategory(id, neighbour) {
+  changeCategories(() => {
+    const a = categories.findIndex(c => c.id === id);
+    const b = categories.findIndex(c => c.id === neighbour.id);
+    [categories[a], categories[b]] = [categories[b], categories[a]];   // swap in one line
+  });
+}
+
+function renameCategory(id) {
+  const c = categories.find(c => c.id === id);
+  const input = prompt('New name for "' + c.name + '":', c.name);
+  if (input === null) return;                         // pressed Cancel
+  const name = input.trim();
+  if (name === '')                    { alert('The name cannot be empty.'); return; }
+  if (nameTaken(name, c.type, c.id))  { alert('A category with this name already exists.'); return; }
+  changeCategories(() => {
+    categories.find(x => x.id === id).name = name;    // only the name changes; the id stays
+  });
+}
+
+function deleteCategory(id) {
+  const c = categories.find(c => c.id === id);
+  const used = transactions.filter(t => t.cat === id).length;
+  const message = used === 0
+    ? 'Delete "' + c.name + '"?'
+    : 'Delete "' + c.name + '"? ' + used + ' entries use it: they will show "No category" ' +
+      'until you edit them and pick a new one.';
+  if (!confirm(message)) return;
+
+  const backupTx = structuredClone(transactions);
+  const backupCat = structuredClone(categories);
+  for (const t of transactions) if (t.cat === id) t.cat = '';
+  categories = categories.filter(x => x.id !== id);
+
+  if (!saveArray(TX_KEY, transactions) || !saveArray(CAT_KEY, categories)) {
+    transactions = backupTx;                 // something failed: put both lists back
+    categories = backupCat;
+    saveArray(TX_KEY, transactions);
+    saveArray(CAT_KEY, categories);
+    return;
+  }
+  refreshCategories();
+}
+
+addCatForm.addEventListener('submit', function (event) {
+  event.preventDefault();
+  const name = newCatName.value.trim();
+  const type = manageType.value;
+  if (name === '')              { alert('Enter a name.'); return; }
+  if (nameTaken(name, type))    { alert('A category with this name already exists.'); return; }
+  changeCategories(() => {
+    categories.push({ id: makeCategoryId(name), name: name, type: type });
+  });
+  newCatName.value = '';
+});
+
+manageType.addEventListener('change', renderManage);
+
 // ===== 8. Start-up =====
 fillCategorySelect(null);                         // NEW
 dateInput.value = todayString();
 renderList();
+renderManage();                              // NEW
 
 // ===== 9. NEW: install the service worker (offline mode) =====
 if ('serviceWorker' in navigator) {

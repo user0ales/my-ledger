@@ -27,7 +27,7 @@
       <div><span class="k">Expenses</span> <span id="all-out" class="v out"></span></div>
       <div><span class="k">Balance</span>  <span id="all-bal" class="v"></span></div>
     </div>
-    
+
     <div class="month-nav">
       <button type="button" id="prev-month" aria-label="Previous month">‹</button>
       <span id="month-label"></span>
@@ -85,7 +85,26 @@
   <h2>Entries</h2>
   <p id="empty-msg">No entries this month.</p>
   <ul id="tx-list"></ul>
+    <details id="manage">
+    <summary>Manage categories</summary>
 
+    <label>Show
+      <select id="manage-type">
+        <option value="out">Expense categories</option>
+        <option value="in">Income categories</option>
+      </select>
+    </label>
+
+    <ul id="manage-list"></ul>
+
+    <form id="add-cat-form">
+      <label>New category
+        <input id="new-cat-name" type="text" maxlength="40" placeholder="e.g. Parking" required>
+      </label>
+      <button type="submit">Add category</button>
+    </form>
+  </details>
+  
   <script src="app.js"></script>
 </body>
 </html>
