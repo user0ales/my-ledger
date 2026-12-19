@@ -1,0 +1,350 @@
+// ===== 1. Settings and HTML elements =====
+const TX_KEY  = 'myledger.transactions';
+const CAT_KEY = 'myledger.categories';            // NEW: categories have their own key
+
+// NEW: starting categories, used only the very first time the app runs.
+// "id" never changes (entries point to it); "name" is what you see.
+const DEFAULT_CATEGORIES = [
+  { id: 'groceries',       name: 'Groceries',       type: 'out' },
+  { id: 'house-groceries', name: 'House Groceries', type: 'out' },
+  { id: 'rent',            name: 'Rent',            type: 'out' },
+  { id: 'fuel',            name: 'Fuel',            type: 'out' },
+  { id: 'shopping',        name: 'Shopping',        type: 'out' },
+  { id: 'restaurant',      name: 'Restaurant',      type: 'out' },
+  { id: 'bar',             name: 'Bar',             type: 'out' },
+  { id: 'gifts',           name: 'Gifts',           type: 'out' },
+  { id: 'mechanics',       name: 'Mechanics',       type: 'out' },
+  { id: 'insurance',       name: 'Insurance',       type: 'out' },
+  { id: 'highway',         name: 'Highway',         type: 'out' },
+  { id: 'house-bills',     name: 'House Bills',     type: 'out' },
+  { id: 'car-bills',       name: 'Car Bills',       type: 'out' },
+  { id: 'transportation',  name: 'Transportation',  type: 'out' },
+  { id: 'health',          name: 'Health',          type: 'out' },
+  { id: 'sport',           name: 'Sport',           type: 'out' },
+  { id: 'subscriptions',   name: 'Subscriptions',   type: 'out' },
+  { id: 'other',           name: 'Other',           type: 'out' },
+  { id: 'salary',          name: 'Salary',          type: 'in'  },
+  { id: 'investing',       name: 'Investing',       type: 'in'  },
+  { id: 'interests',       name: 'Interests',       type: 'in'  },
+  { id: 'cash-gift',       name: 'Cash Gift',       type: 'in'  }
+];
+
+const form           = document.getElementById('tx-form');
+const formTitle      = document.getElementById('form-title');
+const typeInput      = document.getElementById('type');
+const categoryInput  = document.getElementById('category');   // NEW
+const amountInput    = document.getElementById('amount');
+const descInput      = document.getElementById('desc');
+const dateInput      = document.getElementById('date');
+const submitBtn      = document.getElementById('submit-btn');
+const cancelBtn      = document.getElementById('cancel-btn');
+const deleteBtn      = document.getElementById('delete-btn');
+const output         = document.getElementById('output');
+const list           = document.getElementById('tx-list');
+const emptyMsg       = document.getElementById('empty-msg');
+
+const euro = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' });
+const monthLabelEl = document.getElementById('month-label');
+const prevMonthBtn = document.getElementById('prev-month');
+const nextMonthBtn = document.getElementById('next-month');
+const totalIn      = document.getElementById('total-in');
+const totalOut     = document.getElementById('total-out');
+const totalBal     = document.getElementById('total-bal');
+const catOutList   = document.getElementById('cat-out');
+const catInList    = document.getElementById('cat-in');
+const outBlock     = document.getElementById('out-block');
+const inBlock      = document.getElementById('in-block');
+
+// ===== 2. Storage (CHANGED: one pair of functions for any list) =====
+// Returns the saved array, or null if nothing is saved under that key.
+function loadArray(key) {
+  const text = localStorage.getItem(key);
+  if (text === null) return null;
+  try {
+    const data = JSON.parse(text);
+    return Array.isArray(data) ? data : null;
+  } catch (e) {
+    localStorage.setItem(key + '.corrupted', text);
+    alert('Saved data "' + key + '" could not be read. A copy was kept.');
+    return null;
+  }
+}
+
+function saveArray(key, array) {
+  try {
+    localStorage.setItem(key, JSON.stringify(array));
+    return true;
+  } catch (e) {
+    alert('Could not save: ' + e.message);
+    return false;
+  }
+}
+
+function saveTransactions() { return saveArray(TX_KEY, transactions); }
+
+let transactions = loadArray(TX_KEY) ?? [];       // ?? = "if null, use this instead"
+
+let categories = loadArray(CAT_KEY);
+if (categories === null) {                        // first run: store the defaults
+  categories = structuredClone(DEFAULT_CATEGORIES);
+  saveArray(CAT_KEY, categories);
+}
+
+let editingId = null;
+let selectedMonth = todayString().slice(0, 7);   // "2026-12" (first 7 characters of the date)
+
+// ===== 3. Small helpers =====
+function todayString() {
+  const d  = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return d.getFullYear() + '-' + mm + '-' + dd;
+}
+
+function formatDate(iso) {
+  const [y, m, d] = iso.split('-');
+  return d + '/' + m + '/' + y;
+}
+
+function newId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+function parseCents(text) {
+  const t = text.trim();
+  if (!/^\d+([.,]\d{1,2})?$/.test(t)) return null;
+  const cents = Math.round(parseFloat(t.replace(',', '.')) * 100);
+  return cents > 0 ? cents : null;
+}
+
+// NEW: category id -> name shown on screen
+function categoryName(id) {
+  const c = categories.find(c => c.id === id);
+  return c ? c.name : 'No category';
+}
+
+// NEW: fill the category <select> with the categories of the current type
+function fillCategorySelect(selectedId) {
+  categoryInput.replaceChildren();
+  categoryInput.append(new Option('— choose —', ''));   // empty value = not chosen
+  for (const c of categories) {
+    if (c.type === typeInput.value) {
+      categoryInput.append(new Option(c.name, c.id));    // new Option(text, value)
+    }
+  }
+  // Select the given id if it's in the list, otherwise stay on "— choose —"
+  categoryInput.value = selectedId ?? '';
+  if (categoryInput.value !== (selectedId ?? '')) categoryInput.value = '';
+}
+
+// ===== 4. Draw the list (CHANGED: shows the category) =====
+function renderList() {
+  list.replaceChildren();
+  const sorted = txOfMonth().sort((a, b) => b.date.localeCompare(a.date));
+
+  for (const tx of sorted) {
+    const li = document.createElement('li');
+    if (tx.id === editingId) li.classList.add('editing');
+
+    const left = document.createElement('div');
+    const desc = document.createElement('span');
+    desc.className = 'desc';
+    desc.textContent = tx.desc || categoryName(tx.cat);      // no description -> show category
+    const info = document.createElement('span');
+    info.className = 'date';
+    info.textContent = formatDate(tx.date) + ' · ' + categoryName(tx.cat);
+    left.append(desc, info);
+
+    const amount = document.createElement('span');
+    amount.className = 'amount ' + tx.type;
+    amount.textContent = (tx.type === 'in' ? '+' : '−') + euro.format(tx.cents / 100);
+
+    li.append(left, amount);
+    li.addEventListener('click', () => startEdit(tx.id));
+    list.append(li);
+  }
+
+  emptyMsg.hidden = sorted.length > 0;
+  renderSummary();          // keep the summary in sync every time the list is redrawn
+}
+
+// ===== 4b. NEW: monthly summary =====
+function monthLabel(ym) {                          // "2026-12" -> "December 2026"
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+}
+
+function shiftMonth(delta) {                       // delta = -1 (previous) or +1 (next)
+  let [y, m] = selectedMonth.split('-').map(Number);
+  m += delta;
+  if (m < 1)  { m = 12; y--; }
+  if (m > 12) { m = 1;  y++; }
+  selectedMonth = y + '-' + String(m).padStart(2, '0');
+  renderList();
+}
+
+function txOfMonth() {                             // entries whose date starts with "YYYY-MM"
+  return transactions.filter(t => t.date.startsWith(selectedMonth));
+}
+
+function renderSummary() {
+  monthLabelEl.textContent = monthLabel(selectedMonth);
+  const monthTx = txOfMonth();
+
+  let inCents = 0, outCents = 0;                   // integer sums: always exact
+  for (const t of monthTx) {
+    if (t.type === 'in') inCents += t.cents;
+    else                 outCents += t.cents;
+  }
+  const balance = inCents - outCents;
+
+  totalIn.textContent  = euro.format(inCents / 100);
+  totalOut.textContent = euro.format(outCents / 100);
+  totalBal.textContent = euro.format(balance / 100);
+  totalBal.className   = 'v ' + (balance < 0 ? 'out' : 'in');   // red if negative
+
+  fillBreakdown(catOutList, outBlock, 'out', monthTx, outCents);
+  fillBreakdown(catInList,  inBlock,  'in',  monthTx, inCents);
+}
+
+function fillBreakdown(ul, block, type, monthTx, total) {
+  // 1. Add up cents per category:  { "fuel": 6200, "groceries": 4530, ... }
+  const sums = {};
+  for (const t of monthTx) {
+    if (t.type !== type) continue;
+    sums[t.cat] = (sums[t.cat] ?? 0) + t.cents;
+  }
+
+  // 2. Turn into [["fuel", 6200], ["groceries", 4530], ...], biggest first
+  const rows = Object.entries(sums).sort((a, b) => b[1] - a[1]);
+
+  ul.replaceChildren();
+  block.hidden = rows.length === 0;                // hide the section if empty
+  if (rows.length === 0) return;
+  const max = rows[0][1];                          // the biggest category = full-width bar
+
+  // 3. One line per category: name, amount, %, and a bar
+  for (const [cat, cents] of rows) {
+    const li = document.createElement('li');
+
+    const name = document.createElement('span');
+    name.textContent = categoryName(cat);
+
+    const value = document.createElement('span');
+    value.className = 'cat-value';
+    value.textContent = euro.format(cents / 100) + ' · ' + Math.round(cents / total * 100) + '%';
+
+    const track = document.createElement('div');
+    track.className = 'bar';
+    const fill = document.createElement('div');
+    fill.className = 'bar-fill';
+    fill.style.width = (cents / max * 100) + '%';
+    track.append(fill);
+
+    li.append(name, value, track);
+    ul.append(li);
+  }
+}
+
+prevMonthBtn.addEventListener('click', () => shiftMonth(-1));
+nextMonthBtn.addEventListener('click', () => shiftMonth(+1));
+
+// ===== 5. Add / edit mode =====
+function startEdit(id) {
+  const tx = transactions.find(t => t.id === id);
+  if (!tx) return;
+
+  editingId = id;
+  typeInput.value   = tx.type;
+  fillCategorySelect(tx.cat);                     // NEW (after setting the type!)
+  amountInput.value = (tx.cents / 100).toFixed(2).replace('.', ',');
+  descInput.value   = tx.desc;
+  dateInput.value   = tx.date;
+
+  formTitle.textContent = 'Edit entry';
+  submitBtn.textContent = 'Save changes';
+  cancelBtn.hidden = false;
+  deleteBtn.hidden = false;
+  output.textContent = '';
+
+  renderList();
+  form.scrollIntoView({ behavior: 'smooth' });
+}
+
+function stopEdit() {
+  editingId = null;
+  form.reset();                                   // type goes back to "Expense"
+  fillCategorySelect(null);                       // NEW: so the list matches the type
+  dateInput.value = todayString();
+
+  formTitle.textContent = 'New entry';
+  submitBtn.textContent = 'Add';
+  cancelBtn.hidden = true;
+  deleteBtn.hidden = true;
+
+  renderList();
+}
+
+// NEW: when the type changes, show that type's categories
+typeInput.addEventListener('change', () => fillCategorySelect(null));
+
+// ===== 6. Submit: add or update =====
+form.addEventListener('submit', function (event) {
+  event.preventDefault();
+
+  const cents = parseCents(amountInput.value);
+  if (cents === null) {
+    output.textContent = 'Please enter a valid amount, e.g. 12 or 12,50.';
+    return;
+  }
+
+  const fields = {
+    type:  typeInput.value,
+    cat:   categoryInput.value,                   // NEW: the category's id
+    cents: cents,
+    desc:  descInput.value.trim(),
+    date:  dateInput.value
+  };
+
+  if (editingId === null) {
+    transactions.push({ id: newId(), ...fields });
+    if (!saveTransactions()) { transactions.pop(); return; }
+    output.textContent = 'Saved.';
+  } else {
+    const i = transactions.findIndex(t => t.id === editingId);
+    const old = transactions[i];
+    transactions[i] = { ...old, ...fields };
+    if (!saveTransactions()) { transactions[i] = old; return; }
+    output.textContent = 'Changes saved.';
+  }
+
+  stopEdit();
+  selectedMonth = fields.date.slice(0, 7);   // jump to the month of the entry just saved
+  amountInput.focus();
+});
+
+// ===== 7. Cancel and Delete =====
+cancelBtn.addEventListener('click', function () {
+  output.textContent = '';
+  stopEdit();
+});
+
+deleteBtn.addEventListener('click', function () {
+  if (!confirm('Delete this entry? This cannot be undone.')) return;
+  const i = transactions.findIndex(t => t.id === editingId);
+  const removed = transactions.splice(i, 1)[0];
+  if (!saveTransactions()) { transactions.splice(i, 0, removed); return; }
+  output.textContent = 'Deleted.';
+  stopEdit();
+});
+
+// ===== 8. Start-up =====
+fillCategorySelect(null);                         // NEW
+dateInput.value = todayString();
+renderList();
+
+// ===== 9. NEW: install the service worker (offline mode) =====
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js')
+    .catch(err => console.error('Service worker registration failed:', err));
+}
