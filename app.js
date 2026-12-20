@@ -74,6 +74,12 @@ const allCatIn    = document.getElementById('all-cat-in');
 const allOutBlock = document.getElementById('all-out-block');
 const allInBlock  = document.getElementById('all-in-block');
 const entriesTitle = document.getElementById('entries-title');
+const totalInPct  = document.getElementById('total-in-pct');
+const totalOutPct = document.getElementById('total-out-pct');
+const totalBalPct = document.getElementById('total-bal-pct');
+const allInPct    = document.getElementById('all-in-pct');
+const allOutPct   = document.getElementById('all-out-pct');
+const allBalPct   = document.getElementById('all-bal-pct');
 
 // ===== 2. Storage (CHANGED: one pair of functions for any list) =====
 // Returns the saved array, or null if nothing is saved under that key.
@@ -242,6 +248,19 @@ function sumTotals(list) {
   return { inCents, outCents, balance: inCents - outCents };
 }
 
+// Percentage of income, as text: "45%", "-12%", or "—" when there's no income
+function pctOfIncome(cents, incomeCents) {
+  if (incomeCents <= 0) return '—';
+  return Math.round(cents / incomeCents * 100) + '%';
+}
+
+// Fill the three percentage lines from a sumTotals() result
+function showPercents(totals, inEl, outEl, balEl) {
+  inEl.textContent  = pctOfIncome(totals.inCents,  totals.inCents);   // 100% (or — if no income)
+  outEl.textContent = pctOfIncome(totals.outCents, totals.inCents);
+  balEl.textContent = pctOfIncome(totals.balance,  totals.inCents);
+}
+
 function renderSummary() {
   monthLabelEl.textContent = monthLabel(selectedMonth);
   const monthTx = txOfMonth();
@@ -252,6 +271,7 @@ function renderSummary() {
   totalOut.textContent = euro.format(m.outCents / 100);
   totalBal.textContent = euro.format(m.balance / 100);
   totalBal.className   = 'v ' + (m.balance < 0 ? 'out' : 'in');
+  showPercents(m, totalInPct, totalOutPct, totalBalPct);
 
   // --- All time (every entry, any month) ---
   const a = sumTotals(transactions);
@@ -259,6 +279,7 @@ function renderSummary() {
   allOut.textContent = euro.format(a.outCents / 100);
   allBal.textContent = euro.format(a.balance / 100);
   allBal.className   = 'v ' + (a.balance < 0 ? 'out' : 'in');
+  showPercents(a, allInPct, allOutPct, allBalPct);
     fillBreakdown(allCatOut, allOutBlock, 'out', transactions, a.outCents);   // all entries
   fillBreakdown(allCatIn,  allInBlock,  'in',  transactions, a.inCents);
 
