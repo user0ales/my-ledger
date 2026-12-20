@@ -44,3 +44,13 @@ h3          { font-size: 13px; text-transform: uppercase; color: #777; margin: 1
 .manage-btn      { width: auto; display: inline-block; margin: 0; padding: 6px 10px;
                    background: #e5e5ea; color: #111; font-size: 15px; }
 .manage-btn:disabled { opacity: 0.3; }
+#backup         { margin-top: 30px; padding: 10px 0; border-top: 1px solid #ddd; }
+#backup summary { font-weight: 600; cursor: pointer; padding: 6px 0; }
+.note           { font-size: 13px; color: #777; }
+.all-cats          { margin-top: 8px; }
+.bar-fill.out      { background: #c2412d; }
+.breakdown         { margin-top: 8px; border-bottom: 1px solid #eee; }
+.breakdown summary { font-size: 13px; font-weight: 600; text-transform: uppercase;
+                     color: #777; cursor: pointer; padding: 8px 0; }
+.entries         { margin-top: 20px; }
+.entries summary { font-size: 20px; font-weight: 700; cursor: pointer; padding: 10px 0; }

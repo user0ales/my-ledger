@@ -64,6 +64,16 @@ const manageType  = document.getElementById('manage-type');
 const manageList  = document.getElementById('manage-list');
 const addCatForm  = document.getElementById('add-cat-form');
 const newCatName  = document.getElementById('new-cat-name');
+const lastBackupEl = document.getElementById('last-backup');
+const exportBtn    = document.getElementById('export-btn');
+const importBtn    = document.getElementById('import-btn');
+const importFile   = document.getElementById('import-file');
+const BACKUP_KEY   = 'myledger.lastBackup';      // date of the last export
+const allCatOut   = document.getElementById('all-cat-out');
+const allCatIn    = document.getElementById('all-cat-in');
+const allOutBlock = document.getElementById('all-out-block');
+const allInBlock  = document.getElementById('all-in-block');
+const entriesTitle = document.getElementById('entries-title');
 
 // ===== 2. Storage (CHANGED: one pair of functions for any list) =====
 // Returns the saved array, or null if nothing is saved under that key.
@@ -199,6 +209,7 @@ function renderList() {
   }
 
   emptyMsg.hidden = sorted.length > 0;
+  entriesTitle.textContent = 'Entries (' + sorted.length + ')';
   renderSummary();          // keep the summary in sync every time the list is redrawn
 }
 
@@ -248,6 +259,8 @@ function renderSummary() {
   allOut.textContent = euro.format(a.outCents / 100);
   allBal.textContent = euro.format(a.balance / 100);
   allBal.className   = 'v ' + (a.balance < 0 ? 'out' : 'in');
+    fillBreakdown(allCatOut, allOutBlock, 'out', transactions, a.outCents);   // all entries
+  fillBreakdown(allCatIn,  allInBlock,  'in',  transactions, a.inCents);
 
   // Title shows since when: the earliest date among all entries
   if (transactions.length > 0) {
@@ -524,11 +537,134 @@ addCatForm.addEventListener('submit', function (event) {
 
 manageType.addEventListener('change', renderManage);
 
+// ===== 7c. NEW: backup and restore =====
+
+function renderBackupInfo() {
+  const last = localStorage.getItem(BACKUP_KEY);           // e.g. "2026-12-19"
+  if (last === null) {
+    lastBackupEl.textContent = 'No backup yet.';
+    return;
+  }
+  const days = Math.floor((new Date(todayString()) - new Date(last)) / 86400000);  // ms per day
+  lastBackupEl.textContent = 'Last backup: ' + formatDate(last) +
+    (days > 30 ? ' (over a month ago — time for a new one)' : '');
+}
+
+function markBackupDone() {
+  localStorage.setItem(BACKUP_KEY, todayString());
+  renderBackupInfo();
+}
+
+// ---- EXPORT ----
+async function exportBackup() {
+  // Everything needed to rebuild the app's data, in one object
+  const data = {
+    app: 'myledger',                       // lets Restore recognise our own files
+    format: 1,                             // in case the file structure changes in the future
+    exportedAt: new Date().toISOString(),
+    transactions: transactions,
+    categories: categories,
+    knownDefaults: known
+  };
+  const text = JSON.stringify(data, null, 2);              // indented: readable in any text editor
+  const fileName = 'myledger-backup-' + todayString() + '.json';
+  const file = new File([text], fileName, { type: 'application/json' });
+
+  // iPhone: open the system share sheet -> "Save to Files"
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      markBackupDone();
+    } catch (e) {
+      if (e.name !== 'AbortError') alert('Export failed: ' + e.message);   // AbortError = you cancelled
+    }
+    return;
+  }
+
+  // PC browsers without share: a normal download to the Downloads folder
+  const url = URL.createObjectURL(file);                   // a temporary local address for the file
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);       // free the memory afterwards
+  markBackupDone();
+}
+
+// ---- RESTORE: check the file before trusting it ----
+// Returns null if the file is valid, or a message explaining what's wrong
+function validateBackup(data) {
+  if (typeof data !== 'object' || data === null || data.app !== 'myledger')
+    return 'it is not a My Ledger backup.';
+  if (!Array.isArray(data.transactions) || !Array.isArray(data.categories))
+    return 'the data lists are missing.';
+
+  for (const t of data.transactions) {
+    if (typeof t.id !== 'string' ||
+        (t.type !== 'in' && t.type !== 'out') ||
+        !Number.isInteger(t.cents) || t.cents <= 0 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(t.date) ||
+        typeof t.desc !== 'string' ||
+        (t.cat !== undefined && typeof t.cat !== 'string'))
+      return 'an entry is damaged (' + JSON.stringify(t).slice(0, 80) + ').';
+  }
+  for (const c of data.categories) {
+    if (typeof c.id !== 'string' || typeof c.name !== 'string' ||
+        (c.type !== 'in' && c.type !== 'out'))
+      return 'a category is damaged.';
+  }
+  return null;
+}
+
+async function restoreBackup() {
+  const file = importFile.files[0];
+  importFile.value = '';                   // so choosing the same file again still triggers "change"
+  if (!file) return;
+
+  let data;
+  try {
+    data = JSON.parse(await file.text());  // read the file as text, then parse
+  } catch (e) {
+    alert('This is not a valid backup file.');
+    return;
+  }
+
+  const error = validateBackup(data);
+  if (error) { alert('This file cannot be restored: ' + error); return; }
+
+  const when = data.exportedAt ? formatDate(data.exportedAt.slice(0, 10)) : 'unknown date';
+  if (!confirm('Replace ALL current data (' + transactions.length + ' entries) with the backup from ' +
+               when + ' (' + data.transactions.length + ' entries)? This cannot be undone.')) return;
+
+  const old = { t: transactions, c: categories, k: known };
+  transactions = data.transactions;
+  categories   = data.categories;
+  known        = Array.isArray(data.knownDefaults) ? data.knownDefaults : categories.map(c => c.id);
+
+  if (!saveArray(TX_KEY, transactions) || !saveArray(CAT_KEY, categories) || !saveArray(KNOWN_KEY, known)) {
+    transactions = old.t; categories = old.c; known = old.k;      // put the old data back
+    saveArray(TX_KEY, transactions); saveArray(CAT_KEY, categories); saveArray(KNOWN_KEY, known);
+    alert('Restore failed. Your previous data was kept.');
+    return;
+  }
+
+  stopEdit();
+  refreshCategories();
+  output.textContent = 'Backup restored: ' + transactions.length + ' entries.';
+}
+
+exportBtn.addEventListener('click', exportBackup);
+importBtn.addEventListener('click', () => importFile.click());   // open the file chooser
+importFile.addEventListener('change', restoreBackup);
+
 // ===== 8. Start-up =====
 fillCategorySelect(null);                         // NEW
 dateInput.value = todayString();
 renderList();
 renderManage();                              // NEW
+renderBackupInfo();                          // NEW
 
 // ===== 9. NEW: install the service worker (offline mode) =====
 if ('serviceWorker' in navigator) {

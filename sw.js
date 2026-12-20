@@ -1,6 +1,6 @@
 // Change this name (v1 -> v2 -> ...) every time you update any app file,
 // so the phone knows it must download the new version.
-const CACHE_NAME = 'myledger-v3';
+const CACHE_NAME = 'myledger-v4';
 
 // The app's own files: the ONLY things this worker ever downloads.
 const APP_FILES = [
