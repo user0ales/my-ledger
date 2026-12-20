@@ -2,6 +2,10 @@
 const TX_KEY  = 'myledger.transactions';
 const CAT_KEY = 'myledger.categories';            // NEW: categories have their own key
 const KNOWN_KEY = 'myledger.knownDefaults';   // NEW: default categories the app has already offered
+const VAULT_KEY         = 'myledger.vault';   // NEW: all data, encrypted, when a PIN is set
+const PBKDF2_ITERATIONS = 600000;             // NEW: how slow it is to turn a PIN into a key
+const LOCK_KEY        = 'myledger.lockAfter'; // chosen lock delay in ms (-1 = never)
+const DEFAULT_LOCK_MS = 60 * 1000;            // 1 minute, if nothing has been chosen
 
 // NEW: starting categories, used only the very first time the app runs.
 // "id" never changes (entries point to it); "name" is what you see.
@@ -80,6 +84,24 @@ const totalBalPct = document.getElementById('total-bal-pct');
 const allInPct    = document.getElementById('all-in-pct');
 const allOutPct   = document.getElementById('all-out-pct');
 const allBalPct   = document.getElementById('all-bal-pct');
+const pinScreen      = document.getElementById('pin-screen');
+const pinTitle       = document.getElementById('pin-title');
+const pinInput       = document.getElementById('pin-input');
+const pinConfirm     = document.getElementById('pin-confirm');
+const pinError       = document.getElementById('pin-error');
+const pinOk          = document.getElementById('pin-ok');
+const pinCancel      = document.getElementById('pin-cancel');
+const pinForgot      = document.getElementById('pin-forgot');
+const securityStatus = document.getElementById('security-status');
+const pinSetBtn      = document.getElementById('pin-set-btn');
+const pinRemoveBtn   = document.getElementById('pin-remove-btn');
+const lockBtn        = document.getElementById('lock-btn');
+const lockAfterLabel  = document.getElementById('lock-after-label');
+const lockAfterSelect = document.getElementById('lock-after');
+const eyeBtn    = document.getElementById('eye-btn');
+const eyeOpen   = document.getElementById('eye-open');
+const eyeClosed = document.getElementById('eye-closed');
+const HIDE_KEY  = 'myledger.hideAmounts';
 
 // ===== 2. Storage (CHANGED: one pair of functions for any list) =====
 // Returns the saved array, or null if nothing is saved under that key.
@@ -96,7 +118,13 @@ function loadArray(key) {
   }
 }
 
+let cryptoKey = null, cryptoSalt = null;     // NEW: set only while unlocked with a PIN
+
 function saveArray(key, array) {
+  if (cryptoKey) {                           // PIN on: rewrite the whole encrypted vault instead
+    scheduleVaultWrite();
+    return true;
+  }
   try {
     localStorage.setItem(key, JSON.stringify(array));
     return true;
@@ -108,37 +136,42 @@ function saveArray(key, array) {
 
 function saveTransactions() { return saveArray(TX_KEY, transactions); }
 
-let transactions = loadArray(TX_KEY) ?? [];       // ?? = "if null, use this instead"
+let transactions = [];
+let categories   = [];
+let known        = [];
 
-let categories = loadArray(CAT_KEY);
-if (categories === null) {                        // first run: store the defaults
-  categories = structuredClone(DEFAULT_CATEGORIES);
-  saveArray(CAT_KEY, categories);
-}
-
-// Migration: offer each default category ONCE.
-// "known" remembers which default ids the app has already added, so a default
-// you delete stays deleted, and a new default added in the code still appears.
-let known = loadArray(KNOWN_KEY);
-let knownChanged = false;
-if (known === null) {                        // first run with this feature
-  known = categories.map(c => c.id);         // everything currently saved counts as known
-  knownChanged = true;
-}
-let categoriesChanged = false;
-for (const def of DEFAULT_CATEGORIES) {
-  if (known.includes(def.id)) continue;      // already offered once: never re-add
-  known.push(def.id);
-  knownChanged = true;
-  if (!categories.some(c => c.id === def.id)) {
-    const otherIndex = categories.findIndex(c => c.id === 'other');
-    if (def.type === 'out' && otherIndex >= 0) categories.splice(otherIndex, 0, { ...def });
-    else categories.push({ ...def });
-    categoriesChanged = true;
+// Load the unencrypted data (used when no PIN is set)
+function loadPlainData() {
+  transactions = loadArray(TX_KEY) ?? [];
+  categories = loadArray(CAT_KEY);
+  if (categories === null) {                 // very first run
+    categories = structuredClone(DEFAULT_CATEGORIES);
+    saveArray(CAT_KEY, categories);
+  }
+  known = loadArray(KNOWN_KEY);
+  if (known === null) {
+    known = categories.map(c => c.id);
+    saveArray(KNOWN_KEY, known);
   }
 }
-if (categoriesChanged) saveArray(CAT_KEY, categories);
-if (knownChanged)      saveArray(KNOWN_KEY, known);
+
+// Offer each default category once (same logic as before, now as a function)
+function runMigration() {
+  let categoriesChanged = false, knownChanged = false;
+  for (const def of DEFAULT_CATEGORIES) {
+    if (known.includes(def.id)) continue;
+    known.push(def.id);
+    knownChanged = true;
+    if (!categories.some(c => c.id === def.id)) {
+      const otherIndex = categories.findIndex(c => c.id === 'other');
+      if (def.type === 'out' && otherIndex >= 0) categories.splice(otherIndex, 0, { ...def });
+      else categories.push({ ...def });
+      categoriesChanged = true;
+    }
+  }
+  if (categoriesChanged) saveArray(CAT_KEY, categories);
+  if (knownChanged)      saveArray(KNOWN_KEY, known);
+}
 
 let editingId = null;
 let selectedMonth = todayString().slice(0, 7);   // "2026-12" (first 7 characters of the date)
@@ -187,6 +220,13 @@ function fillCategorySelect(selectedId) {
   if (categoryInput.value !== (selectedId ?? '')) categoryInput.value = '';
 }
 
+let hideAmounts = localStorage.getItem(HIDE_KEY) === '1';   // remembered between openings
+
+// Every amount on screen goes through here: either "1.234,56 €" or "*****"
+function money(cents) {
+  return hideAmounts ? '*****' : euro.format(cents / 100);
+}
+
 // ===== 4. Draw the list (CHANGED: shows the category) =====
 function renderList() {
   list.replaceChildren();
@@ -207,7 +247,7 @@ function renderList() {
 
     const amount = document.createElement('span');
     amount.className = 'amount ' + tx.type;
-    amount.textContent = (tx.type === 'in' ? '+' : '−') + euro.format(tx.cents / 100);
+    amount.textContent = (tx.type === 'in' ? '+' : '−') + money(tx.cents);
 
     li.append(left, amount);
     li.addEventListener('click', () => startEdit(tx.id));
@@ -267,17 +307,17 @@ function renderSummary() {
 
   // --- Selected month ---
   const m = sumTotals(monthTx);
-  totalIn.textContent  = euro.format(m.inCents / 100);
-  totalOut.textContent = euro.format(m.outCents / 100);
-  totalBal.textContent = euro.format(m.balance / 100);
+  totalIn.textContent  = money(m.inCents);
+  totalOut.textContent = money(m.outCents);
+  totalBal.textContent = money(m.balance);
   totalBal.className   = 'v ' + (m.balance < 0 ? 'out' : 'in');
   showPercents(m, totalInPct, totalOutPct, totalBalPct);
 
   // --- All time (every entry, any month) ---
   const a = sumTotals(transactions);
-  allIn.textContent  = euro.format(a.inCents / 100);
-  allOut.textContent = euro.format(a.outCents / 100);
-  allBal.textContent = euro.format(a.balance / 100);
+  allIn.textContent  = money(a.inCents);
+  allOut.textContent = money(a.outCents);
+  allBal.textContent = money(a.balance);
   allBal.className   = 'v ' + (a.balance < 0 ? 'out' : 'in');
   showPercents(a, allInPct, allOutPct, allBalPct);
     fillBreakdown(allCatOut, allOutBlock, 'out', transactions, a.outCents);   // all entries
@@ -320,7 +360,7 @@ function fillBreakdown(ul, block, type, monthTx, total) {
 
     const value = document.createElement('span');
     value.className = 'cat-value';
-    value.textContent = euro.format(cents / 100) + ' · ' + Math.round(cents / total * 100) + '%';
+    value.textContent = money(cents) + ' · ' + Math.round(cents / total * 100) + '%';
 
     const track = document.createElement('div');
     track.className = 'bar';
@@ -406,8 +446,8 @@ form.addEventListener('submit', function (event) {
     output.textContent = 'Changes saved.';
   }
 
-  stopEdit();
-  selectedMonth = fields.date.slice(0, 7);   // jump to the month of the entry just saved
+  selectedMonth = fields.date.slice(0, 7);   // first change month...
+  stopEdit();                                // ...then redraw
   amountInput.focus();
 });
 
@@ -587,8 +627,14 @@ async function exportBackup() {
     categories: categories,
     knownDefaults: known
   };
-  const text = JSON.stringify(data, null, 2);              // indented: readable in any text editor
-  const fileName = 'myledger-backup-' + todayString() + '.json';
+  let text;
+  if (cryptoKey) {                           // PIN on: the file contains only encrypted data
+    const box = await encryptObject(data, cryptoKey, cryptoSalt);
+    text = JSON.stringify({ app: 'myledger', format: 2, encrypted: true, ...box });
+  } else {
+    text = JSON.stringify(data, null, 2);
+  }
+  const fileName = 'myledger-backup-' + todayString() + (cryptoKey ? '-encrypted' : '') + '.json';
   const file = new File([text], fileName, { type: 'application/json' });
 
   // iPhone: open the system share sheet -> "Save to Files"
@@ -652,6 +698,20 @@ async function restoreBackup() {
     return;
   }
 
+  if (data && data.encrypted === true) {     // encrypted backup: ask for ITS PIN
+    const pin = await askPin({ title: 'PIN of this backup', allowCancel: true });
+    if (pin === null) return;
+    try {
+      const key = await deriveKey(pin, fromB64(data.salt));
+      data = await decryptObject(data, key); // now it's a normal backup object
+      closePin();
+    } catch (e) {
+      closePin();
+      alert('Wrong PIN for this backup, or the file is damaged.');
+      return;
+    }
+  }
+
   const error = validateBackup(data);
   if (error) { alert('This file cannot be restored: ' + error); return; }
 
@@ -680,15 +740,261 @@ exportBtn.addEventListener('click', exportBackup);
 importBtn.addEventListener('click', () => importFile.click());   // open the file chooser
 importFile.addEventListener('change', restoreBackup);
 
-// ===== 8. Start-up =====
-fillCategorySelect(null);                         // NEW
-dateInput.value = todayString();
-renderList();
-renderManage();                              // NEW
-renderBackupInfo();                          // NEW
+// ===== 7d. NEW: PIN and encryption =====
+
+// ---- The PIN screen: askPin() shows it and waits for OK or Cancel ----
+let pinResolve = null;
+
+function askPin(opts) {                      // returns a promise: the PIN, or null if cancelled
+  return new Promise(resolve => {
+    pinResolve = resolve;
+    pinTitle.textContent = opts.title;
+    pinInput.value = '';
+    pinConfirm.value = '';
+    pinConfirm.hidden = !opts.confirm;       // "repeat it" field only when choosing a new PIN
+    pinCancel.hidden  = !opts.allowCancel;
+    pinForgot.hidden  = !opts.showForgot;
+    pinError.textContent = opts.error || '';
+    pinOk.disabled = false;
+    pinScreen.hidden = false;
+    pinInput.focus();
+  });
+}
+
+function closePin() {
+  pinScreen.hidden = true;
+  pinOk.disabled = false;
+  pinError.textContent = '';
+}
+
+pinOk.addEventListener('click', () => {
+  const pin = pinInput.value;
+  if (!pinConfirm.hidden) {                  // choosing a new PIN: check it
+    if (pin.length < 6)            { pinError.textContent = 'Use at least 6 characters.'; return; }
+    if (pin !== pinConfirm.value)  { pinError.textContent = 'The two entries do not match.'; return; }
+  } else if (pin === '') return;
+  pinOk.disabled = true;                     // avoid double taps during the slow key derivation
+  pinError.textContent = 'Please wait…';
+  const resolve = pinResolve; pinResolve = null;
+  if (resolve) resolve(pin);
+});
+
+pinCancel.addEventListener('click', () => {
+  closePin();
+  const resolve = pinResolve; pinResolve = null;
+  if (resolve) resolve(null);
+});
+
+for (const el of [pinInput, pinConfirm]) {
+  el.addEventListener('keydown', e => { if (e.key === 'Enter') pinOk.click(); });
+}
+
+// ---- Crypto helpers (Web Crypto API: built into the browser) ----
+const textEnc = new TextEncoder(), textDec = new TextDecoder();
+
+function toB64(bytes) {                      // bytes -> text, to store in localStorage
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function fromB64(text) {                     // text -> bytes
+  const s = atob(text), bytes = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i);
+  return bytes;
+}
+
+async function deriveKey(pin, salt) {        // PIN + salt -> 256-bit AES key (slow on purpose)
+  const base = await crypto.subtle.importKey('raw', textEnc.encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptObject(obj, key, salt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));     // new random IV for every encryption
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key,
+                                             textEnc.encode(JSON.stringify(obj)));
+  return { salt: toB64(salt), iv: toB64(iv), data: toB64(new Uint8Array(cipher)) };
+}
+
+async function decryptObject(box, key) {     // throws an error if the key is wrong
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(box.iv) }, key, fromB64(box.data));
+  return JSON.parse(textDec.decode(plain));
+}
+
+// ---- The encrypted vault ----
+async function writeVault() {
+  try {
+    const box = await encryptObject({ transactions, categories, knownDefaults: known }, cryptoKey, cryptoSalt);
+    localStorage.setItem(VAULT_KEY, JSON.stringify({ v: 1, ...box }));
+    return true;
+  } catch (e) {
+    alert('Could not save encrypted data: ' + e.message);
+    return false;
+  }
+}
+
+// Saves are queued one after another, so an older save can never overwrite a newer one
+let writeChain = Promise.resolve();
+function scheduleVaultWrite() { writeChain = writeChain.then(writeVault); }
+
+// ---- Set / change / remove / forgot ----
+async function setPin() {
+  const pin = await askPin({ title: cryptoKey ? 'Choose a new PIN' : 'Choose a PIN',
+                             confirm: true, allowCancel: true });
+  if (pin === null) return;
+  await writeChain;                          // let any pending save finish first
+
+  const oldKey = cryptoKey, oldSalt = cryptoSalt;
+  cryptoSalt = crypto.getRandomValues(new Uint8Array(16));
+  cryptoKey  = await deriveKey(pin, cryptoSalt);
+  if (!(await writeVault())) {               // failed: keep everything as it was
+    cryptoKey = oldKey; cryptoSalt = oldSalt;
+    closePin();
+    return;
+  }
+  // The encrypted copy is safely written: now delete the readable copies
+  for (const k of [TX_KEY, CAT_KEY, KNOWN_KEY]) {
+    localStorage.removeItem(k);
+    localStorage.removeItem(k + '.corrupted');
+  }
+  closePin();
+  renderSecurity();
+  output.textContent = 'PIN set. Your data is now encrypted.';
+}
+
+async function removePin() {
+  if (!confirm('Remove the PIN? Your data will be stored unencrypted on this device.')) return;
+  await writeChain;
+  const oldKey = cryptoKey;
+  cryptoKey = null;                          // from now on saveArray writes readable data
+  if (!saveArray(TX_KEY, transactions) || !saveArray(CAT_KEY, categories) || !saveArray(KNOWN_KEY, known)) {
+    for (const k of [TX_KEY, CAT_KEY, KNOWN_KEY]) localStorage.removeItem(k);   // clean up
+    cryptoKey = oldKey;
+    alert('Could not remove the PIN. Nothing was changed.');
+    return;
+  }
+  cryptoSalt = null;
+  localStorage.removeItem(VAULT_KEY);
+  renderSecurity();
+  output.textContent = 'PIN removed.';
+}
+
+function forgotPin() {
+  if (!confirm('Without the PIN nobody can decrypt your data. Erase ALL data on this device ' +
+               'and start again? You can then restore a backup whose PIN you remember.')) return;
+  if (!confirm('Really erase everything?')) return;
+  localStorage.removeItem(VAULT_KEY);
+  location.reload();
+}
+
+// ---- Unlock at start-up ----
+async function unlockAndStart() {
+  const vault = JSON.parse(localStorage.getItem(VAULT_KEY));
+  const salt = fromB64(vault.salt);
+  let error = '';
+  while (true) {                             // keep asking until the PIN is right
+    const pin = await askPin({ title: 'Enter PIN', showForgot: true, error: error });
+    try {
+      const key  = await deriveKey(pin, salt);
+      const data = await decryptObject(vault, key);   // fails here if the PIN is wrong
+      cryptoKey = key;
+      cryptoSalt = salt;
+      transactions = data.transactions ?? [];
+      categories   = data.categories ?? [];
+      known        = data.knownDefaults ?? categories.map(c => c.id);
+      closePin();
+      runMigration();
+      startApp();
+      return;
+    } catch (e) {
+      error = 'Wrong PIN. Try again.';
+    }
+  }
+}
+
+// Read the saved lock delay; fall back to the default if missing or not one of the options
+function getLockAfterMs() {
+  const saved = localStorage.getItem(LOCK_KEY);
+  const allowed = [...lockAfterSelect.options].map(o => o.value);   // values offered in the HTML
+  return (saved !== null && allowed.includes(saved)) ? Number(saved) : DEFAULT_LOCK_MS;
+}
+
+function renderSecurity() {
+  const on = cryptoKey !== null;
+  const ms = getLockAfterMs();
+  lockAfterSelect.value = String(ms);
+
+  let when;
+  if (ms < 0)        when = 'only when you press "Lock now" or close the app.';
+  else if (ms === 0) when = 'as soon as you leave it.';
+  else               when = 'after ' + lockAfterSelect.selectedOptions[0].textContent + ' in the background.';
+
+  securityStatus.textContent = on
+    ? 'PIN is on: your data and backups are encrypted. The app locks ' + when
+    : 'No PIN: your data is stored unencrypted on this device.';
+  pinSetBtn.textContent = on ? 'Change PIN' : 'Set PIN';
+  pinRemoveBtn.hidden   = !on;
+  lockBtn.hidden        = !on;
+  lockAfterLabel.hidden = !on;               // the setting only matters with a PIN
+}
+
+function renderEye() {
+  // SVG elements don't have a .hidden property, so set the attribute directly
+  eyeOpen.toggleAttribute('hidden', hideAmounts);
+  eyeClosed.toggleAttribute('hidden', !hideAmounts);
+  const label = hideAmounts ? 'Show amounts' : 'Hide amounts';
+  eyeBtn.setAttribute('aria-label', label);
+  eyeBtn.title = label;
+}
+
+eyeBtn.addEventListener('click', () => {
+  hideAmounts = !hideAmounts;
+  localStorage.setItem(HIDE_KEY, hideAmounts ? '1' : '0');
+  renderEye();
+  renderList();                              // redraws the list AND the summary with the new setting
+});
+
+lockAfterSelect.addEventListener('change', () => {
+  localStorage.setItem(LOCK_KEY, lockAfterSelect.value);
+  renderSecurity();
+});
+
+pinSetBtn.addEventListener('click', setPin);
+pinRemoveBtn.addEventListener('click', removePin);
+pinForgot.addEventListener('click', forgotPin);
+lockBtn.addEventListener('click', () => location.reload());   // reload = forget the key from memory
+
+// Auto-lock: if the app was in the background for over a minute, reload (back to the PIN screen)
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const limit = getLockAfterMs();
+  if (cryptoKey && limit >= 0 && Date.now() - hiddenAt >= limit) location.reload();
+});
+
+// ===== 8. Start-up: draw everything (called once the data is loaded) =====
+function startApp() {
+  fillCategorySelect(null);
+  dateInput.value = todayString();
+  renderList();
+  renderManage();
+  renderBackupInfo();
+  renderSecurity();
+  renderEye();
+}
 
 // ===== 9. NEW: install the service worker (offline mode) =====
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js')
     .catch(err => console.error('Service worker registration failed:', err));
+}
+
+// ===== 10. NEW: start: ask for the PIN first if the data is encrypted =====
+if (localStorage.getItem(VAULT_KEY) !== null) {
+  unlockAndStart();
+} else {
+  loadPlainData();
+  runMigration();
+  startApp();
 }
